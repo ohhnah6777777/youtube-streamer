@@ -1,2 +1,2 @@
 # youtube-streamer
-simple youtube video scraper
+simple javascript based youtube video scraper :)
