@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My player</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif }
+  body { max-width: 60rem; margin: 1rem auto; padding: 0 1rem }
+  input, button, select { font: inherit; padding: .4rem .6rem }
+  form, .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center }
+  form input, #seek { flex: 1; min-width: 8rem }
+  #stage { background: #000; margin-top: 1rem }
+  video { display: block; width: 100%; aspect-ratio: 16/9 }
+  .bar { padding: .5rem; background: #181818 }
+  li button { width: 100%; text-align: left; margin-bottom: .25rem }
+  ul { padding: 0; list-style: none }
+</style>
+<form>
+  <input id="q" type="search" placeholder="Search YouTube" aria-label="Search YouTube" required>
+  <button>Search</button>
+</form>
+<div id="stage">
+  <video id="video" playsinline></video>
+  <audio id="audio"></audio>
+  <div class="bar">
+    <button id="play">Play</button>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+    <span id="time">0:00 / 0:00</span>
+    <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+    <select id="quality" aria-label="Quality"></select>
+    <button id="full">Fullscreen</button>
+  </div>
+</div>
+<p id="status" role="status"></p>
+<ul id="results"></ul>
+<script>
+const $ = (s) => document.querySelector(s);
+const video = $('#video'), audio = $('#audio');
+let id, choices = [], split = false;
+
+async function api(path) {
+  const r = await fetch(path);
+  const text = await r.text();
+  let d;
+  try { d = JSON.parse(text); }
+  catch { throw new Error('No server here. Run "npm start" and open the address it prints.'); }
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+const status = (t) => { $('#status').textContent = t; };
+const clock = (t) => `${Math.floor(t / 60) || 0}:${String(Math.floor(t % 60) || 0).padStart(2, '0')}`;
+const src = (s) => `/media?v=${id}&itag=${s.itag}`;
+const play = () => video.play().catch((e) => status(e.message));
+
+function load(i, at = 0) {
+  const { stream, sound } = choices[i];
+  split = Boolean(sound);
+  video.src = src(stream);
+  video.muted = split;
+  if (split) audio.src = src(sound); else audio.removeAttribute('src');
+  video.onloadedmetadata = () => { video.currentTime = at; play(); };
+}
+
+async function open(videoId) {
+  video.pause();
+  status('Loading…');
+  try {
+    const d = await api('/api/streams?v=' + videoId);
+    id = d.id;
+    const can = (s) => video.canPlayType(s.mime) !== '';
+    const sound = d.streams.filter((s) => s.kind === 'audio only' && can(s))
+      .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0];
+    choices = d.streams.filter((s) => can(s) && (s.kind === 'video + audio' || (s.kind === 'video only' && sound)))
+      .map((s) => ({ stream: s, sound: s.kind === 'video only' ? sound : null }));
+    if (!choices.length) throw new Error('No stream this browser can play.');
+    $('#quality').replaceChildren(...choices.map((c, i) =>
+      new Option(`${c.stream.quality} ${c.stream.mime.match(/\/(\w+)/)[1]}`, i)));
+    const start = Math.max(0, choices.findIndex((c) => !c.sound));
+    $('#quality').value = start;
+    load(start);
+    status(d.title);
+    scrollTo(0, 0);
+  } catch (e) { status(e.message); }
+}
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  status('Searching…');
+  try {
+    const list = await api('/api/search?q=' + encodeURIComponent($('#q').value));
+    $('#results').replaceChildren(...list.map((v) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.textContent = [v.title, v.channel, v.length].filter(Boolean).join(', ');
+      b.onclick = () => open(v.id);
+      li.append(b);
+      return li;
+    }));
+    status(list.length ? '' : 'No videos found.');
+  } catch (err) { status(err.message); }
+};
+
+// Keep the separate audio track in step with the picture.
+video.onplay = () => { $('#play').textContent = 'Pause'; };
+video.onpause = () => { $('#play').textContent = 'Play'; audio.pause(); };
+video.onplaying = () => { if (split) audio.play().catch((e) => status(e.message)); };
+video.onwaiting = () => audio.pause();
+video.onseeking = () => { if (split) audio.currentTime = video.currentTime; };
+video.ontimeupdate = () => {
+  if (split && Math.abs(audio.currentTime - video.currentTime) > 0.3) audio.currentTime = video.currentTime;
+  $('#seek').value = (video.currentTime / video.duration) * 1000 || 0;
+  $('#time').textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`;
+};
+video.onerror = () => status('That stream failed. Try another quality.');
+$('#play').onclick = video.onclick = () => (video.paused ? play() : video.pause());
+$('#seek').oninput = (e) => { if (video.duration) video.currentTime = (e.target.value / 1000) * video.duration; };
+$('#volume').oninput = (e) => { video.volume = audio.volume = e.target.value; };
+$('#quality').onchange = (e) => load(e.target.value, video.currentTime);
+$('#full').onclick = () => $('#stage').requestFullscreen();
+</script>
+</html>
